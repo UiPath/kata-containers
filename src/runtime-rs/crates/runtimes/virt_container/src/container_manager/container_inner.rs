@@ -185,6 +185,21 @@ impl ContainerInner {
         }
     }
 
+    // The agent forgets a container once it is removed, but the shim keeps it until delete.
+    // Report empty stats for it in that window, like the runc shim reports the empty cgroup
+    // of a stopped container.
+    pub(crate) async fn stats(&self, cid: &str) -> Result<agent::StatsContainerResponse> {
+        if self.removed_from_agent {
+            return Ok(agent::StatsContainerResponse::default());
+        }
+        self.agent
+            .stats_container(agent::ContainerID {
+                container_id: cid.to_string(),
+            })
+            .await
+            .context("agent stats container")
+    }
+
     pub(crate) async fn cleanup_container(
         &mut self,
         cid: &str,
@@ -455,6 +470,7 @@ mod tests {
     #[derive(Default)]
     struct FakeAgent {
         removed: AtomicUsize,
+        stats: AtomicUsize,
         remove_failures: usize,
     }
 
@@ -554,7 +570,8 @@ mod tests {
             &self,
             _: agent::ContainerID,
         ) -> Result<agent::StatsContainerResponse> {
-            unimplemented!()
+            self.stats.fetch_add(1, Ordering::SeqCst);
+            Ok(agent::StatsContainerResponse::default())
         }
         async fn update_container(&self, _: agent::UpdateContainerRequest) -> Result<agent::Empty> {
             unimplemented!()
@@ -913,5 +930,23 @@ mod tests {
         assert_eq!(volume.cleanups(), 1);
         assert_eq!(blocked_rootfs.cleanups(), 2);
         assert_eq!(rootfs.cleanups(), 1);
+    }
+
+    #[tokio::test]
+    async fn stats_come_from_agent_until_removed() {
+        let agent = Arc::new(FakeAgent::default());
+        let (mut inner, _) = new_container(agent.clone()).await;
+        let device_manager = new_device_manager().await;
+
+        inner.stats(CID).await.unwrap();
+        assert_eq!(agent.stats.load(Ordering::SeqCst), 1);
+
+        inner
+            .cleanup_container(CID, false, &device_manager)
+            .await
+            .unwrap();
+        let stats = inner.stats(CID).await.unwrap();
+        assert_eq!(stats, agent::StatsContainerResponse::default());
+        assert_eq!(agent.stats.load(Ordering::SeqCst), 1);
     }
 }

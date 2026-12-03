@@ -765,11 +765,8 @@ impl Container {
     }
 
     pub async fn stats(&self) -> Result<Option<agent::StatsContainerResponse>> {
-        let stats_resp = self
-            .agent
-            .stats_container(self.container_id.clone().into())
-            .await
-            .context("agent stats container")?;
+        let inner = self.inner.read().await;
+        let stats_resp = inner.stats(&self.container_id.container_id).await?;
         Ok(Some(stats_resp))
     }
 
