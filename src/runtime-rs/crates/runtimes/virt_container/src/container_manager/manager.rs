@@ -404,20 +404,7 @@ impl ContainerManager for VirtContainerManager {
         if let Some(c) = containers.get(container_id) {
             c.state_process(process).await.context("state process")
         } else if container_id == &self.sid {
-            let vmm_pid = self.get_vmm_master_tid().await?;
-            Ok(ProcessStateInfo {
-                container_id: self.sid.clone(),
-                exec_id: String::new(),
-                pid: PID { pid: vmm_pid },
-                bundle: String::new(),
-                stdin: None,
-                stdout: None,
-                stderr: None,
-                terminal: false,
-                status: ProcessStatus::Running,
-                exit_status: 0,
-                exited_at: None,
-            })
+            sandbox_state(&self.sid, self.get_vmm_master_tid().await)
         } else {
             Err(Error::ContainerNotFound(container_id.clone()).into())
         }
@@ -500,5 +487,45 @@ impl ContainerManager for VirtContainerManager {
     async fn is_sandbox_container(&self, process: &ContainerProcess) -> bool {
         process.process_type == ProcessType::Container
             && process.container_id.container_id == self.sid
+    }
+}
+
+// State of the sandbox container. Before the VMM has a pid the sandbox is not created
+// yet: report it as not found, like the runc shim does before Create returns.
+fn sandbox_state(sid: &str, vmm_pid: Result<u32>) -> Result<ProcessStateInfo> {
+    let vmm_pid = vmm_pid.map_err(|_| Error::ContainerNotFound(sid.to_string()))?;
+    Ok(ProcessStateInfo {
+        container_id: sid.to_string(),
+        exec_id: String::new(),
+        pid: PID { pid: vmm_pid },
+        bundle: String::new(),
+        stdin: None,
+        stdout: None,
+        stderr: None,
+        terminal: false,
+        status: ProcessStatus::Running,
+        exit_status: 0,
+        exited_at: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sandbox_state_before_vmm_start_is_not_found() {
+        let err = sandbox_state("sb", Err(anyhow!("could not get vmm master tid"))).unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<Error>(),
+            Some(Error::ContainerNotFound(id)) if id == "sb"
+        ));
+    }
+
+    #[test]
+    fn test_sandbox_state_running() {
+        let state = sandbox_state("sb", Ok(42)).unwrap();
+        assert_eq!(state.pid.pid, 42);
+        assert_eq!(state.status, ProcessStatus::Running);
     }
 }
