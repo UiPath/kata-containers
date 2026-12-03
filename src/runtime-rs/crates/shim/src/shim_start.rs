@@ -102,7 +102,9 @@ impl ShimExecutor {
             .arg(&self.args.address)
             .arg("-publish-binary")
             .arg(&self.args.publish_binary)
-            .env("RUST_BACKTRACE", "1");
+            .env("RUST_BACKTRACE", "1")
+            // Keep panic backtraces, but do not capture one for every anyhow error.
+            .env("RUST_LIB_BACKTRACE", "0");
 
         if self.args.debug {
             command.arg("-debug");
@@ -160,7 +162,7 @@ fn new_listener(address: &Path) -> Result<UnixListener> {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, path::Path};
+    use std::{cell::Cell, ffi::OsStr, path::Path};
 
     use nix::errno::Errno;
 
@@ -242,13 +244,20 @@ mod tests {
 
         let cmd = executor.new_command().unwrap();
         assert_eq!(cmd.get_args().len(), 8);
-        assert_eq!(cmd.get_envs().len(), 1);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert_eq!(
+            envs,
+            [
+                (OsStr::new("RUST_BACKTRACE"), Some(OsStr::new("1"))),
+                (OsStr::new("RUST_LIB_BACKTRACE"), Some(OsStr::new("0"))),
+            ]
+        );
         assert_eq!(cmd.get_current_dir().unwrap(), get_bundle_path().unwrap());
 
         executor.args.debug = true;
         let cmd = executor.new_command().unwrap();
         assert_eq!(cmd.get_args().len(), 9);
-        assert_eq!(cmd.get_envs().len(), 1);
+        assert_eq!(cmd.get_envs().len(), 2);
         assert_eq!(cmd.get_current_dir().unwrap(), get_bundle_path().unwrap());
     }
 
