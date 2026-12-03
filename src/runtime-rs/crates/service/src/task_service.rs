@@ -10,7 +10,10 @@ use std::{
 };
 
 use async_trait::async_trait;
-use common::types::{TaskRequest, TaskResponse};
+use common::{
+    error::Error,
+    types::{TaskRequest, TaskResponse},
+};
 use containerd_shim_protos::{api, shim_async};
 use ttrpc::{self, r#async::TtrpcContext};
 
@@ -45,10 +48,22 @@ impl TaskService {
             .handler
             .handler_task_message(r)
             .await
-            .map_err(|err| ttrpc::Error::Others(format!("failed to handle message {err:?}")))?;
+            .map_err(to_ttrpc_error)?;
         debug!(logger, "<==== task service {:?}", &resp);
         resp.try_into()
             .map_err(|err| ttrpc::Error::Others(format!("failed to translate to shim {err:?}")))
+    }
+}
+
+// Report a missing container or process as NOT_FOUND, like the runc shim, so containerd
+// treats it as expected (it does not log NotFound from State or Stats).
+fn to_ttrpc_error(err: anyhow::Error) -> ttrpc::Error {
+    let msg = format!("failed to handle message {err:?}");
+    match err.downcast_ref::<Error>() {
+        Some(Error::ContainerNotFound(_) | Error::ProcessNotFound(_)) => {
+            ttrpc::Error::RpcStatus(ttrpc::get_status(ttrpc::Code::NOT_FOUND, msg))
+        }
+        _ => ttrpc::Error::Others(msg),
     }
 }
 
@@ -81,3 +96,26 @@ impl_service!(
     shutdown | api::ShutdownRequest | api::Empty,
     close_io | api::CloseIORequest | api::Empty
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Context;
+
+    #[test]
+    fn test_to_ttrpc_error_container_not_found() {
+        let err = Err::<(), _>(Error::ContainerNotFound("c1".to_string()))
+            .context("state process")
+            .unwrap_err();
+        match to_ttrpc_error(err) {
+            ttrpc::Error::RpcStatus(s) => assert_eq!(s.code(), ttrpc::Code::NOT_FOUND),
+            e => panic!("unexpected error {:?}", e),
+        }
+    }
+
+    #[test]
+    fn test_to_ttrpc_error_other() {
+        let err = anyhow::anyhow!("agent stats container");
+        assert!(matches!(to_ttrpc_error(err), ttrpc::Error::Others(_)));
+    }
+}
