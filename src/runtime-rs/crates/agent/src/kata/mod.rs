@@ -126,6 +126,10 @@ impl KataAgent {
 
     pub(crate) async fn start_log_forwarder(&self) -> Result<()> {
         let mut inner = self.inner.write().await;
+        // 0: the guest agent was not given agent.log_vport, so nothing listens.
+        if inner.config.log_port == 0 {
+            return Ok(());
+        }
         let config = sock::ConnectConfig::new(
             inner.config.dial_timeout_ms as u64,
             inner.config.reconnect_timeout_ms as u64,

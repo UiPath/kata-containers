@@ -48,6 +48,7 @@ use kata_types::config::DragonballConfig;
 use kata_types::config::FirecrackerConfig;
 use kata_types::config::RemoteConfig;
 use kata_types::config::{hypervisor::register_hypervisor_plugin, QemuConfig, TomlConfig};
+use kata_types::config::{Hypervisor as HypervisorConfig, LOG_VPORT_OPTION};
 
 #[cfg(all(
     feature = "cloud-hypervisor",
@@ -326,10 +327,43 @@ fn new_agent(toml_config: &TomlConfig) -> Result<Arc<KataAgent>> {
         .context("get agent")?;
     match agent_name.as_str() {
         AGENT_KATA => {
-            let agent = KataAgent::new(agent_config.clone());
+            let mut agent_config = agent_config.clone();
+            agent_config.log_port = agent_log_port(
+                toml_config
+                    .hypervisor
+                    .get(&toml_config.runtime.hypervisor_name),
+                agent_config.log_port,
+            );
+            let agent = KataAgent::new(agent_config);
             Ok(Arc::new(agent))
         }
         _ => Err(anyhow!("Unsupported agent {}", agent_name)),
+    }
+}
+
+/// The guest agent serves its logs on vsock only when `agent.log_vport` is on
+/// its kernel command line: the hypervisor adds it when debug is enabled, or
+/// the config sets it in `kernel_params` (those are appended later, so they
+/// win). Returns the port for the log forwarder, or 0 when nothing listens.
+pub(crate) fn agent_log_port(hypervisor: Option<&HypervisorConfig>, debug_port: u32) -> u32 {
+    let Some(h) = hypervisor else {
+        return 0;
+    };
+    let configured = h
+        .boot_info
+        .kernel_params
+        .split_whitespace()
+        .filter_map(|p| {
+            p.strip_prefix(LOG_VPORT_OPTION)?
+                .strip_prefix('=')?
+                .parse()
+                .ok()
+        })
+        .rfind(|port| *port > 0);
+    match configured {
+        Some(port) => port,
+        None if h.debug_info.enable_debug => debug_port,
+        None => 0,
     }
 }
 
@@ -355,6 +389,25 @@ agent_name="kata"
 
         let res = new_agent(&toml_config);
         assert!(res.is_ok());
+    }
+
+    #[test]
+    fn test_agent_log_port() {
+        let mut h = HypervisorConfig::default();
+        assert_eq!(agent_log_port(None, 1025), 0);
+        assert_eq!(agent_log_port(Some(&h), 1025), 0);
+
+        h.debug_info.enable_debug = true;
+        assert_eq!(agent_log_port(Some(&h), 1025), 1025);
+
+        h.boot_info.kernel_params = "agent.log_vport=2000 console=hvc0 agent.log_vport=3000".into();
+        assert_eq!(agent_log_port(Some(&h), 1025), 3000);
+
+        h.debug_info.enable_debug = false;
+        assert_eq!(agent_log_port(Some(&h), 1025), 3000);
+
+        h.boot_info.kernel_params = "agent.log_vportx=1 agent.log_vport=0".into();
+        assert_eq!(agent_log_port(Some(&h), 1025), 0);
     }
 
     #[tokio::test]

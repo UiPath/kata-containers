@@ -148,11 +148,13 @@ impl TemplateVm {
     /// Initializes the Kata agent, handling necessary configurations and setup
     fn new_agent(config: &VmConfig) -> Result<Arc<KataAgent>> {
         let agent_name = &config.agent_name;
-        let agent_config = config.agent_config.clone();
+        let mut agent_config = config.agent_config.clone();
 
         match agent_name.as_str() {
             AGENT_KATA => {
-                let agent = KataAgent::new(agent_config.clone());
+                agent_config.log_port =
+                    crate::agent_log_port(Some(&config.hypervisor_config), agent_config.log_port);
+                let agent = KataAgent::new(agent_config);
                 Ok(Arc::new(agent))
             }
             _ => Err(anyhow!("Unsupported agent {}", agent_name)),
