@@ -110,12 +110,10 @@ impl Volume for BlockVolume {
         Ok(s)
     }
 
-    async fn cleanup(&self, device_manager: &RwLock<DeviceManager>) -> Result<()> {
-        device_manager
-            .write()
-            .await
-            .try_remove_device(&self.device_id)
-            .await
+    async fn cleanup(&self, _device_manager: &RwLock<DeviceManager>) -> Result<()> {
+        // Cleanup is deferred to sandbox teardown because the containers of a pod
+        // can share the volume. See RawblockVolume::cleanup.
+        Ok(())
     }
 
     fn get_device_id(&self) -> Result<Option<String>> {

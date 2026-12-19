@@ -130,12 +130,13 @@ impl Volume for RawblockVolume {
         Ok(s)
     }
 
-    async fn cleanup(&self, device_manager: &RwLock<DeviceManager>) -> Result<()> {
-        device_manager
-            .write()
-            .await
-            .try_remove_device(&self.device_id)
-            .await
+    async fn cleanup(&self, _device_manager: &RwLock<DeviceManager>) -> Result<()> {
+        // Cleanup is deferred to sandbox teardown because the containers of a pod
+        // can share the volume. Unplugging the disk when one container exits races
+        // with the create of the next one: the hypervisor answers the remove before
+        // the guest ejects the disk, and an add of the same image then fails
+        // (Cloud Hypervisor: "The file is already locked").
+        Ok(())
     }
 
     fn get_device_id(&self) -> Result<Option<String>> {
